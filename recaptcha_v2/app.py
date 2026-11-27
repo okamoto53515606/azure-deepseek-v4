@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import html
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +38,14 @@ BASIC_USER = os.environ.get("BASIC_USER", "admin")
 BASIC_PASS = os.environ.get("BASIC_PASS", "admin")
 LOGIN_USER = os.environ.get("LOGIN_USER", "admin")
 LOGIN_PASS = os.environ.get("LOGIN_PASS", "admin")
+
+# ログインセッション（署名付き Cookie）
+SESSION_SECRET = os.environ.get("SESSION_SECRET", "demo-session-secret-change-me")
+SESSION_TTL = int(os.environ.get("SESSION_TTL", "600"))
+
+# 簡易レート制限（コンテナ単位。分散環境では WAF / DynamoDB 等が必要）
+RATE_LIMIT_MAX = int(os.environ.get("RATE_LIMIT_MAX", "10"))
+RATE_LIMIT_WINDOW = int(os.environ.get("RATE_LIMIT_WINDOW", "300"))
 
 ASSESSMENT_URL = "https://recaptchaenterprise.googleapis.com/v1/projects/{project}/assessments"
 
@@ -73,6 +83,84 @@ def _basic_auth_ok(headers: dict[str, str]) -> bool:
         return False
     user, _, password = decoded.partition(":")
     return hmac.compare_digest(user, BASIC_USER) and hmac.compare_digest(password, BASIC_PASS)
+
+
+def _cookie_jar(event: dict) -> dict[str, str]:
+    # HTTP API (payload 2.0) は Cookie を event["cookies"] に入れて渡してくる。
+    # Function URL などでは headers の Cookie を使うため、両方をマージする。
+    lowered = {str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()}
+    items = list(event.get("cookies") or []) + str(lowered.get("cookie", "")).split(";")
+    jar: dict[str, str] = {}
+    for item in items:
+        name, _, value = str(item).strip().partition("=")
+        if name:
+            jar[name] = value
+    return jar
+
+
+def _sign(payload: str) -> str:
+    return hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _make_session(username: str) -> str:
+    expires = int(time.time()) + SESSION_TTL
+    payload = f"{username}|{expires}"
+    raw = f"{payload}|{_sign(payload)}"
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _session_user(event: dict) -> str | None:
+    token = _cookie_jar(event).get("demo_session")
+    if not token:
+        return None
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        username, expires, signature = raw.rsplit("|", 2)
+        if not hmac.compare_digest(signature, _sign(f"{username}|{expires}")):
+            return None
+        if int(expires) < int(time.time()):
+            return None
+        return username
+    except (ValueError, binascii.Error, UnicodeDecodeError):
+        return None
+
+
+def _session_cookie(username: str) -> str:
+    return (
+        f"demo_session={_make_session(username)}; Path=/; Max-Age={SESSION_TTL}; "
+        "HttpOnly; SameSite=Lax; Secure"
+    )
+
+
+def _client_ip(event: dict) -> str:
+    http = ((event.get("requestContext") or {}).get("http") or {})
+    return str(http.get("sourceIp") or "unknown")
+
+
+_FAILURES: dict[str, list[float]] = {}
+
+
+def _rate_limited(key: str) -> bool:
+    now = time.monotonic()
+    hits = [t for t in _FAILURES.get(key, []) if now - t < RATE_LIMIT_WINDOW]
+    if hits:
+        _FAILURES[key] = hits
+    else:
+        _FAILURES.pop(key, None)
+    return len(hits) >= RATE_LIMIT_MAX
+
+
+def _record_failure(key: str) -> None:
+    _FAILURES.setdefault(key, []).append(time.monotonic())
+    if len(_FAILURES) > 1000:  # 念のためのメモリ保護
+        now = time.monotonic()
+        for name in list(_FAILURES):
+            hits = [t for t in _FAILURES[name] if now - t < RATE_LIMIT_WINDOW]
+            if hits:
+                _FAILURES[name] = hits
+            else:
+                del _FAILURES[name]
 
 
 # --------------------------------------------------------------------------- #
@@ -124,7 +212,7 @@ LOGIN_PAGE = """<!DOCTYPE html>
   {error}
   <form action="login" method="post" autocomplete="off">
     <label>ログイン ID
-      <input type="text" name="username" required autofocus>
+      <input type="text" name="username" required autofocus value="{username}">
     </label>
     <label>パスワード
       <input type="password" name="password" required>
@@ -157,20 +245,48 @@ SUCCESS_PAGE = """<!DOCTYPE html>
     background: #f0fdf4; color: #14532d;
     font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
   }}
-  h1 {{ font-size: 32px; margin: 0; }}
+  .box {{ text-align: center; }}
+  h1 {{ font-size: 32px; margin: 0 0 10px; }}
+  .meta {{ margin: 0 0 18px; font-size: 13px; color: #166534; }}
+  button {{
+    padding: 8px 18px; border: 1px solid #86efac; border-radius: 8px;
+    background: #fff; color: #14532d; font-size: 13px; cursor: pointer;
+  }}
 </style>
 </head>
-<body><h1>ログイン成功</h1></body>
+<body>
+<main class="box">
+  <h1>ログイン成功</h1>
+  <p class="meta">{username} としてログイン中（セッション {ttl} 秒）</p>
+  <form action="logout" method="post"><button type="submit">ログアウト</button></form>
+</main>
+</body>
+</html>
+"""
+
+MESSAGE_PAGE = """<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>{title}</title></head>
+<body><h1>{title}</h1><p>{message}</p></body>
 </html>
 """
 
 
-def _login_page(error: str | None = None) -> str:
+def _message_page(title: str, message: str) -> str:
+    return MESSAGE_PAGE.format(title=html.escape(title), message=html.escape(message))
+
+
+def _success_page(username: str) -> str:
+    return SUCCESS_PAGE.format(username=html.escape(username), ttl=SESSION_TTL)
+
+
+def _login_page(error: str | None = None, username: str = "") -> str:
     error_html = f'<p class="error">{html.escape(error)}</p>' if error else ""
     return LOGIN_PAGE.format(
         error=error_html,
         site_key=html.escape(SITE_KEY, quote=True),
         action=html.escape(ACTION, quote=True),
+        username=html.escape(username, quote=True),
     )
 
 
@@ -249,41 +365,86 @@ def _verify_token(token: str) -> tuple[bool, str]:
 # --------------------------------------------------------------------------- #
 # Lambda ハンドラ
 # --------------------------------------------------------------------------- #
+def _method_not_allowed(allow: str) -> dict:
+    return _response(
+        405,
+        _message_page("405 Method Not Allowed", "このメソッドは許可されていません。"),
+        {"Allow": allow},
+    )
+
+
+def _handle_login(event: dict) -> dict:
+    ip = _client_ip(event)
+    if _rate_limited(ip):
+        print(f"[login] rate limited: ip={ip}")
+        return _response(
+            429,
+            _message_page("試行回数が多すぎます", "しばらく待ってから再度お試しください。"),
+            {"Retry-After": str(RATE_LIMIT_WINDOW)},
+        )
+
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode("utf-8", "replace")
+    form = urllib.parse.parse_qs(body)
+
+    username = (form.get("username") or [""])[0]
+    password = (form.get("password") or [""])[0]
+    token = (form.get("g-recaptcha-response") or [""])[0]
+
+    # 1) reCAPTCHA を先に検証する（未解決のまま資格情報を総当たりさせない）
+    ok, reason = _verify_token(token)
+    if not ok:
+        _record_failure(ip)
+        return _response(400, _login_page(reason, username))
+
+    # 2) 資格情報の検証
+    ok_user = hmac.compare_digest(username, LOGIN_USER)
+    ok_pass = hmac.compare_digest(password, LOGIN_PASS)
+    if not (ok_user and ok_pass):
+        _record_failure(ip)
+        print(f"[login] failed: user={username!r} ip={ip}")
+        return _response(400, _login_page("ログイン ID またはパスワードが違います。", username))
+
+    print(f"[login] success: user={username!r} ip={ip}")
+    return _response(200, _success_page(username), {"Set-Cookie": _session_cookie(username)})
+
+
 def handler(event, context):  # noqa: ARG001 - context は未使用
     headers = event.get("headers") or {}
     if not _basic_auth_ok(headers):
         return _unauthorized()
 
-    method = (
-        (event.get("requestContext", {}) or {}).get("http", {}) or {}
-    ).get("method", "GET").upper()
+    http = (event.get("requestContext", {}) or {}).get("http", {}) or {}
+    method = str(http.get("method", "GET")).upper()
     path = (event.get("rawPath") or "/").rstrip("/") or "/"
 
-    if path == "/" and method in ("GET", "HEAD"):
-        return _response(200, _login_page())
+    if path == "/":
+        if method in ("GET", "HEAD"):
+            user = _session_user(event)
+            if user:
+                return _response(200, _success_page(user))
+            return _response(200, _login_page())
+        return _method_not_allowed("GET, HEAD")
 
-    if path == "/login" and method == "POST":
-        body = event.get("body") or ""
-        if event.get("isBase64Encoded"):
-            body = base64.b64decode(body).decode("utf-8", "replace")
-        form = urllib.parse.parse_qs(body)
+    if path == "/login":
+        if method != "POST":
+            return _method_not_allowed("POST")
+        return _handle_login(event)
 
-        username = (form.get("username") or [""])[0]
-        password = (form.get("password") or [""])[0]
-        token = (form.get("g-recaptcha-response") or [""])[0]
-
-        ok_user = hmac.compare_digest(username, LOGIN_USER)
-        ok_pass = hmac.compare_digest(password, LOGIN_PASS)
-        if not (ok_user and ok_pass):
-            return _response(200, _login_page("ログイン ID またはパスワードが違います。"))
-
-        ok, reason = _verify_token(token)
-        if not ok:
-            return _response(200, _login_page(reason))
-
-        return _response(200, SUCCESS_PAGE)
+    if path == "/logout":
+        if method != "POST":
+            return _method_not_allowed("POST")
+        return _response(
+            303,
+            "",
+            {
+                "Location": "/",
+                "Set-Cookie": "demo_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+            },
+        )
 
     if path == "/favicon.ico":
         return {"statusCode": 204, "headers": {"Cache-Control": "no-store"}, "body": ""}
 
-    return _response(404, "<!DOCTYPE html><html><body><h1>404 Not Found</h1></body></html>")
+    return _response(404, _message_page("404 Not Found", "ページが見つかりません。"))

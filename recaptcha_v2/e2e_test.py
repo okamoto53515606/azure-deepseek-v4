@@ -65,8 +65,10 @@ def main() -> int:
         page.wait_for_timeout(1000)
 
         text = page.locator("body").inner_text()
-        ok = "ログイン成功" in text
-        print(("OK: " if ok else "NG: ") + text.strip().splitlines()[0][:80])
+        cookies = {c["name"] for c in context.cookies()}
+        ok = "ログイン成功" in text and "demo_session" in cookies
+        print(("OK: " if ok else "NG: ") + text.strip().splitlines()[0][:60])
+        print(f"    session cookie: {'demo_session' in cookies}")
         browser.close()
         return 0 if ok else 1
 

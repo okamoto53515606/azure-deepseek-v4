@@ -5,8 +5,9 @@ Google reCAPTCHA の **新しい方（reCAPTCHA Enterprise の checkbox キー =
 
 - 画面全体を **HTTP Basic 認証**（`admin` / `admin`）で保護
 - その内側に **ログイン ID / パスワード**（`admin` / `admin`）＋ reCAPTCHA チェックボックス
-- サーバー側で **reCAPTCHA Enterprise Assessments API** にトークンを検証依頼し、
-  成功したら「ログイン成功」とだけ表示
+- サーバー側で **reCAPTCHA のトークンを先に検証**し、成功したときだけ資格情報を評価
+- ログイン成功時は **署名付き Cookie（`demo_session`）でセッションを発行**し、
+  リロードしても「ログイン成功」画面を維持（`POST /logout` で解除）
 
 > reCAPTCHA Classic（旧 v2/v3 キー）は 2026/Q1 に API アクセスが停止済みのため、
 > `enterprise.js` + `g-recaptcha`（`integrationType=CHECKBOX`）で実装しています。
@@ -92,6 +93,10 @@ cd recaptcha_v2
 | `RECAPTCHA_ACTION` | `LOGIN` | `data-action` と照合する action 名 |
 | `BASIC_USER` / `BASIC_PASS` | `admin` / `admin` | Basic 認証 |
 | `LOGIN_USER` / `LOGIN_PASS` | `admin` / `admin` | ログインフォーム |
+| `SESSION_SECRET` | `demo-session-secret-change-me` | セッション Cookie の署名鍵（本番では必ず変更） |
+| `SESSION_TTL` | `600` | セッションの有効期限（秒） |
+| `RATE_LIMIT_MAX` | `10` | 同一 IP のログイン失敗許容回数 |
+| `RATE_LIMIT_WINDOW` | `300` | 失敗回数の集計ウィンドウ（秒） |
 
 ## 動作確認
 
@@ -112,6 +117,11 @@ curl -s -u admin:bad   -o /dev/null -w '%{http_code}\n' "$URL"  # 401
 | Basic 認証チャレンジに資格情報で応答 | `200`／ログイン画面＋`enterprise.js` のウィジェット描画（ブラウザのダイアログと同じ経路） |
 | 実キーをヘッドレスブラウザで開く | 画像チャレンジ（消火栓）が表示 → 実際に検証されている |
 | テストモードキー（`NOCAPTCHA`）でログイン | チェックボックス → 送信 → **ログイン成功**（`_test_login.png`） |
+| セッション Cookie | `demo_session` を `HttpOnly; Secure; Path=/` で発行、リロード後もログイン状態を維持 |
+| ログアウト | `POST /logout` → `303 /`、Cookie 削除、ログイン画面に戻る |
+| 誤パスワード＋偽トークン | `400`／「reCAPTCHA のトークンが無効です」（**資格情報は評価されない**） |
+| 同一 IP で 11 回失敗 | 11 回目から `429` + `Retry-After: 300` |
+| `GET /login` | `405` + `Allow: POST` |
 | Lambda ログ（CloudWatch） | `valid=True action=LOGIN hostname=<url-id>.lambda-url.us-east-1.on.aws score=0.9` |
 | Function URL の 401 | `x-amzn-Remapped-www-authenticate` にリネームされ、ダイアログは出ない |
 
@@ -219,10 +229,53 @@ gcloud services api-keys delete projects/618998311123/locations/global/keys/5af0
 | ドメインの所有権の確認が無効です | `allowAllDomains: true` のため | Lambda Function URL の `*.on.aws` は事前登録できないため意図的。必要ならキーにドメインを追加し、検証を有効化 |
 | トークンはリクエストされているがスコアがリクエストされていません | Assessments API がまだ1回も呼ばれていない | ログインを1回成功させれば消える |
 
+## セキュリティ上の挙動
+
+### 検証順序（reCAPTCHA → 資格情報）
+
+`POST /login` は **reCAPTCHA のトークンを先に検証**し、成功した場合だけ資格情報を評価します。
+そのため、未解決の CAPTCHA でパスワードを総当たりすることはできません。
+
+> トレードオフ：パスワードを間違えるとトークンが消費済みになるため、再入力時に
+> チェックボックスをもう一度押す必要があります。
+
+### ステータスコード
+
+| 状況 | ステータス | 備考 |
+| --- | --- | --- |
+| Basic 認証なし／不一致 | `401` | `WWW-Authenticate: Basic` を返す（ブラウザがダイアログ表示） |
+| reCAPTCHA 未完了・トークン無効 | `400` | ログイン画面を再描画（入力した ID は保持） |
+| 資格情報の不一致 | `400` | 同上 |
+| 失敗が上限に到達 | `429` | `Retry-After: 300`、本文はエラーページ |
+| メソッド不一致（例: `GET /login`） | `405` | `Allow: POST` |
+| 存在しないパス | `404` | — |
+
+> ログイン失敗に `401` を使っていない理由：`401` + `WWW-Authenticate` は Basic 認証の
+> 再要求と区別できず、ブラウザが資格情報ダイアログを再表示してしまうためです。
+
+### レート制限
+
+同一ソース IP の**失敗回数**をメモリ上でカウントし、`RATE_LIMIT_MAX`（既定 10 回）/
+`RATE_LIMIT_WINDOW`（既定 300 秒）を超えると `429` を返します。
+
+> Lambda のコンテナは複数起動しうるため、この制限は**コンテナ単位**です。
+> 本番で確実に効かせるには AWS WAF のレートベースルールや DynamoDB での共有カウンタを使ってください。
+
+### ログインセッション
+
+成功時に `demo_session` を `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600` で発行します。
+値は `HMAC-SHA256(SESSION_SECRET, "<user>|<exp>")` で署名しており、改ざんされても無効になります。
+
+- `GET /` はセッションが有効なら「ログイン成功」画面を返す（リロードしてもログイン状態を維持）
+- `POST /logout` で Cookie を削除して `/` に `303` リダイレクト
+- 署名鍵は `SESSION_SECRET`。デモ既定値のままにせず、必ず変更してください
+
 ## 前提と注意
 
-- **デモ専用です。** Basic 認証の資格情報と Google API キーは `deploy.sh` に直書きしています。公開リポジトリに置く場合は Secrets Manager / SSM パラメータストアへ移してください。
+- **デモ専用です。** Basic 認証の資格情報・セッション署名鍵・Google API キーは `deploy.sh` に直書きしています。公開リポジトリに置く場合は Secrets Manager / SSM パラメータストアへ移してください。
+- レート制限は Lambda コンテナ内のメモリで保持しているため、コンテナが増えると実際の上限は緩くなります（本番は AWS WAF を推奨）。
 - Function URL は `AuthType: NONE` のため、URL を知っていれば誰でも到達できます（Basic 認証のみが防御）。
 - reCAPTCHA の `hostname` 検証は行っていません（`allowAllDomains` のため）。本番ではキーにドメインを登録し、`tokenProperties.hostname` を検証してください。
 - CSRF トークンは未実装です（デモのため）。
+- reCAPTCHA のアクセシビリティ（音声）チャレンジは既定で有効のままです。無効化は非推奨（アクセシビリティ上の理由）。
 - 課金：reCAPTCHA Enterprise は月 10,000 アセスメントまで無料枠。Lambda / Function URL は実行時間に応じた従量課金。
