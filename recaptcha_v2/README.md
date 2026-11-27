@@ -7,8 +7,11 @@ Google reCAPTCHA の **新しい方式（reCAPTCHA Enterprise のチェックボ
 - すべてサーバーレス（Lambda / API Gateway HTTP API / Function URL）
 - デプロイ・削除はシェルスクリプト 1 本。テスト資材（レポート・画面・証跡）も同梱
 
-> **公開デモは検証完了後に削除済みです。** 動かす場合は
-> [2. 導入手順](#2-recaptcha-v2新しい版の導入方法) でご自身の環境にデプロイしてください。
+> **検証に使用したリソースはすべて削除済みです。**
+> Google Cloud の reCAPTCHA キー・Assessments 用 API キー、および AWS の Lambda / API Gateway HTTP API /
+> Function URL / IAM ロールを削除しており、公開デモの URL は現在応答しません。
+> 動かす場合は [2. 導入手順](#2-recaptcha-v2新しい版の導入方法) でご自身の環境にデプロイしてください
+> （一覧は [6.3](#63-検証に使用したリソースの削除状況)）。
 
 - Basic 認証: `admin` / `admin`（デプロイ時の既定値）
 - ログイン ID / パスワード: `admin` / `admin`（同上）
@@ -460,7 +463,24 @@ gcloud recaptcha keys delete projects/<PROJECT_ID>/keys/<KEY_ID> --quiet
 gcloud services api-keys delete projects/<PROJECT_NUMBER>/locations/global/keys/<KEY_UID>
 ```
 
-### 6.3 セキュリティ上の注意
+### 6.3 検証に使用したリソースの削除状況
+
+[4. テスト内容と最終結果](#4-テスト内容と最終結果) で使用したリソースは、**検証完了後にすべて削除済み**です。
+本リポジトリにはコードと証跡のみが残っています。
+
+| クラウド | リソース | 状態 |
+| --- | --- | --- |
+| Google Cloud | reCAPTCHA キー（チェックボックス / `allowAllDomains`） | **削除済み** |
+| Google Cloud | Assessments API 用 API キー | **削除済み**（公開履歴に残るキー文字列も無効化済み） |
+| AWS | Lambda 関数 `recaptcha-v2-demo` | **削除済み** |
+| AWS | API Gateway HTTP API | **削除済み** |
+| AWS | Lambda Function URL | **削除済み** |
+| AWS | IAM ロール `recaptcha-v2-demo-role` | **削除済み** |
+
+> Google Cloud 側の **API の有効化**（`recaptchaenterprise.googleapis.com` / `apikeys.googleapis.com`）は、
+> プロジェクトの他用途に影響しないよう有効のままにしています。不要であれば個別に無効化してください。
+
+### 6.4 セキュリティ上の注意
 
 - **API キー・シークレット類はコミットしない**。本リポジトリでは `RECAPTCHA_API_KEY` を
   環境変数から受け取る形にしており、既定値を持ちません。
@@ -469,7 +489,7 @@ gcloud services api-keys delete projects/<PROJECT_NUMBER>/locations/global/keys/
   Basic 認証が `admin` / `admin` のダミーである以上、公開したままにしないのが基本です。
 - `SESSION_SECRET` の既定値はデモ用です。本番では必ず変更してください。
 
-### 6.4 参考リンク
+### 6.5 参考リンク
 
 - [reCAPTCHA キーの種類](https://docs.cloud.google.com/recaptcha/docs/choose-key-type)
 - [チェックボックスキーの設置](https://docs.cloud.google.com/recaptcha/docs/instrument-web-pages-with-checkbox)
