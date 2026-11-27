@@ -117,10 +117,11 @@ curl -s -u admin:bad   -o /dev/null -w '%{http_code}\n' "$URL"  # 401
 | Basic 認証チャレンジに資格情報で応答 | `200`／ログイン画面＋`enterprise.js` のウィジェット描画（ブラウザのダイアログと同じ経路） |
 | 実キーをヘッドレスブラウザで開く | 画像チャレンジ（消火栓）が表示 → 実際に検証されている |
 | テストモードキー（`NOCAPTCHA`）でログイン | チェックボックス → 送信 → **ログイン成功**（`_test_login.png`） |
+| 成功後の再読み込み | `303 → GET /` のため再送信されず、成功画面のまま（PRG） |
 | セッション Cookie | `demo_session` を `HttpOnly; Secure; Path=/` で発行、リロード後もログイン状態を維持 |
 | ログアウト | `POST /logout` → `303 /`、Cookie 削除、ログイン画面に戻る |
 | 誤パスワード＋偽トークン | `400`／「reCAPTCHA のトークンが無効です」（**資格情報は評価されない**） |
-| 同一 IP で 11 回失敗 | 11 回目から `429` + `Retry-After: 300` |
+| 同一 IP で 11 回失敗 | 11 回目から `429` + `Retry-After: <残り秒>` |
 | `GET /login` | `405` + `Allow: POST` |
 | Lambda ログ（CloudWatch） | `valid=True action=LOGIN hostname=<url-id>.lambda-url.us-east-1.on.aws score=0.9` |
 | Function URL の 401 | `x-amzn-Remapped-www-authenticate` にリネームされ、ダイアログは出ない |
@@ -246,7 +247,8 @@ gcloud services api-keys delete projects/618998311123/locations/global/keys/5af0
 | Basic 認証なし／不一致 | `401` | `WWW-Authenticate: Basic` を返す（ブラウザがダイアログ表示） |
 | reCAPTCHA 未完了・トークン無効 | `400` | ログイン画面を再描画（入力した ID は保持） |
 | 資格情報の不一致 | `400` | 同上 |
-| 失敗が上限に到達 | `429` | `Retry-After: 300`、本文はエラーページ |
+| 失敗が上限に到達 | `429` | `Retry-After: <残り秒>`、残り時間と戻るリンク付きのエラーページ |
+| ログイン成功 | `303` | `Location: /` にリダイレクトし、`GET /` で成功画面を表示（PRG） |
 | メソッド不一致（例: `GET /login`） | `405` | `Allow: POST` |
 | 存在しないパス | `404` | — |
 
@@ -258,8 +260,18 @@ gcloud services api-keys delete projects/618998311123/locations/global/keys/5af0
 同一ソース IP の**失敗回数**をメモリ上でカウントし、`RATE_LIMIT_MAX`（既定 10 回）/
 `RATE_LIMIT_WINDOW`（既定 300 秒）を超えると `429` を返します。
 
+- **ログイン成功時にその IP のカウントをリセット**します（正しい資格情報で入り直せば即座に復帰）
+- `429` 画面には**残り待ち時間**とログイン画面へのリンクを表示し、`Retry-After` も実際の残り秒数を返します
+- 制限中は CAPTCHA の判定より先に弾きます（無駄なアセスメント消費を防ぐ）
+
 > Lambda のコンテナは複数起動しうるため、この制限は**コンテナ単位**です。
 > 本番で確実に効かせるには AWS WAF のレートベースルールや DynamoDB での共有カウンタを使ってください。
+> また IP 単位のため、共有 NAT 環境では巻き添えが起こります。アカウント単位のロックも併用してください。
+
+### POST-Redirect-Get（PRG）
+
+`POST /login` が成功した場合は `303 See Other` で `GET /` にリダイレクトします。
+成功画面は GET で描画するため、**ブラウザで再読み込みしてもフォーム再送信（トークン無効エラー）になりません**。
 
 ### ログインセッション
 

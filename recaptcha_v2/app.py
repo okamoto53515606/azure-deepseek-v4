@@ -151,6 +151,15 @@ def _rate_limited(key: str) -> bool:
     return len(hits) >= RATE_LIMIT_MAX
 
 
+def _retry_after_seconds(key: str) -> int:
+    """制限解除までの残り秒数（最も古い失敗がウィンドウから外れるまで）。"""
+    now = time.monotonic()
+    hits = [t for t in _FAILURES.get(key, []) if now - t < RATE_LIMIT_WINDOW]
+    if not hits:
+        return 0
+    return max(1, int(RATE_LIMIT_WINDOW - (now - min(hits))) + 1)
+
+
 def _record_failure(key: str) -> None:
     _FAILURES.setdefault(key, []).append(time.monotonic())
     if len(_FAILURES) > 1000:  # 念のためのメモリ保護
@@ -266,14 +275,50 @@ SUCCESS_PAGE = """<!DOCTYPE html>
 
 MESSAGE_PAGE = """<!DOCTYPE html>
 <html lang="ja">
-<head><meta charset="utf-8"><title>{title}</title></head>
-<body><h1>{title}</h1><p>{message}</p></body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+  body {{
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #f2f4f8; color: #1f2933;
+    font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }}
+  .card {{
+    width: min(420px, calc(100vw - 32px)); background: #fff; border-radius: 12px;
+    padding: 28px; box-shadow: 0 10px 30px rgba(15, 23, 42, .12); text-align: center;
+  }}
+  h1 {{ margin: 0 0 10px; font-size: 20px; }}
+  p {{ margin: 0 0 8px; font-size: 14px; color: #475569; }}
+  .retry {{ font-weight: 700; color: #b91c1c; }}
+  a {{
+    display: inline-block; margin-top: 18px; padding: 10px 18px; border-radius: 8px;
+    background: #2563eb; color: #fff; text-decoration: none; font-size: 14px;
+  }}
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>{title}</h1>
+  <p>{message}</p>
+  {retry_html}
+  <a href="/">ログイン画面へ</a>
+</main>
+</body>
 </html>
 """
 
 
-def _message_page(title: str, message: str) -> str:
-    return MESSAGE_PAGE.format(title=html.escape(title), message=html.escape(message))
+def _error_page(title: str, message: str, retry_seconds: int = 0) -> str:
+    retry_html = (
+        f'<p class="retry">あと {retry_seconds} 秒で再試行できます。</p>' if retry_seconds else ""
+    )
+    return MESSAGE_PAGE.format(
+        title=html.escape(title),
+        message=html.escape(message),
+        retry_html=retry_html,
+    )
 
 
 def _success_page(username: str) -> str:
@@ -368,7 +413,7 @@ def _verify_token(token: str) -> tuple[bool, str]:
 def _method_not_allowed(allow: str) -> dict:
     return _response(
         405,
-        _message_page("405 Method Not Allowed", "このメソッドは許可されていません。"),
+        _error_page("405 Method Not Allowed", "この操作は許可されていません。"),
         {"Allow": allow},
     )
 
@@ -376,11 +421,16 @@ def _method_not_allowed(allow: str) -> dict:
 def _handle_login(event: dict) -> dict:
     ip = _client_ip(event)
     if _rate_limited(ip):
-        print(f"[login] rate limited: ip={ip}")
+        retry = _retry_after_seconds(ip)
+        print(f"[login] rate limited: ip={ip} retry_after={retry}")
         return _response(
             429,
-            _message_page("試行回数が多すぎます", "しばらく待ってから再度お試しください。"),
-            {"Retry-After": str(RATE_LIMIT_WINDOW)},
+            _error_page(
+                "試行回数が多すぎます",
+                "ログインの失敗が続いたため、一時的に制限しています。",
+                retry,
+            ),
+            {"Retry-After": str(retry)},
         )
 
     body = event.get("body") or ""
@@ -407,7 +457,14 @@ def _handle_login(event: dict) -> dict:
         return _response(400, _login_page("ログイン ID またはパスワードが違います。", username))
 
     print(f"[login] success: user={username!r} ip={ip}")
-    return _response(200, _success_page(username), {"Set-Cookie": _session_cookie(username)})
+    # 成功したらその IP の失敗カウントをリセットする
+    _FAILURES.pop(ip, None)
+    # PRG: 成功は 303 で GET / にリダイレクト（再読み込みでの再送信を防ぐ）
+    return _response(
+        303,
+        "",
+        {"Location": "/", "Set-Cookie": _session_cookie(username)},
+    )
 
 
 def handler(event, context):  # noqa: ARG001 - context は未使用
@@ -447,4 +504,4 @@ def handler(event, context):  # noqa: ARG001 - context は未使用
     if path == "/favicon.ico":
         return {"statusCode": 204, "headers": {"Cache-Control": "no-store"}, "body": ""}
 
-    return _response(404, _message_page("404 Not Found", "ページが見つかりません。"))
+    return _response(404, _error_page("404 Not Found", "ページが見つかりません。"))
