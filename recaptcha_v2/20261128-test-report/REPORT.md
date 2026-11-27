@@ -6,6 +6,9 @@
 - 検証環境: VS Code 統合ブラウザ（`Code/1.148.0 Chrome/150.0.7871.250 Electron/43.8.10`, Windows）
 - 実施者: GitHub Copilot（自動操作 + HTTP 直叩きの併用）
 
+> **注記（2026-11-28）**: 本テストで使用した環境（API Gateway / Lambda / Function URL / IAM ロール）と
+> GCP の reCAPTCHA キー・API キーは、検証完了後にすべて削除済みです。記載の URL は現在応答しません。
+
 ---
 
 ## 1. 結論
