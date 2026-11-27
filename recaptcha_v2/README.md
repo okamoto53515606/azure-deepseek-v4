@@ -7,13 +7,11 @@ Google reCAPTCHA の **新しい方式（reCAPTCHA Enterprise のチェックボ
 - すべてサーバーレス（Lambda / API Gateway HTTP API / Function URL）
 - デプロイ・削除はシェルスクリプト 1 本。テスト資材（レポート・画面・証跡）も同梱
 
-| デモ | URL |
-| --- | --- |
-| ブラウザ用（Basic 認証ダイアログあり） | <https://mmh4753023.execute-api.us-east-1.amazonaws.com/> |
-| 参考: Function URL（ダイアログは出ません） | <https://dklybhdxyggyvcirosbuq24vw40rsjqh.lambda-url.us-east-1.on.aws/> |
+> **公開デモは検証完了後に削除済みです。** 動かす場合は
+> [2. 導入手順](#2-recaptcha-v2新しい版の導入方法) でご自身の環境にデプロイしてください。
 
-- Basic 認証: `admin` / `admin`
-- ログイン ID / パスワード: `admin` / `admin`
+- Basic 認証: `admin` / `admin`（デプロイ時の既定値）
+- ログイン ID / パスワード: `admin` / `admin`（同上）
 
 > **デモ専用です。** 認証情報はダミー、データは保存しません。認証の強度は「パスワード1要素 + CAPTCHA」しかないため、
 > そのまま本番の認証基盤として使わないでください（[5. まとめ](#5-まとめ)）。
@@ -163,8 +161,10 @@ gcloud services api-keys get-key-string \
 
 ```bash
 cd recaptcha_v2
-export RECAPTCHA_API_KEY=<取得した API キー>   # 必須（リポジトリには保存しない）
-./deploy.sh                                    # 作成 or 更新（冪等）
+export RECAPTCHA_PROJECT_ID=<PROJECT_ID>        # 例: my-recaptcha-demo
+export RECAPTCHA_SITE_KEY=<reCAPTCHA キー ID>    # 例: 6Lxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+export RECAPTCHA_API_KEY=<API キー>             # 例: AIzaSy...
+./deploy.sh                                     # 作成 or 更新（冪等）
 ```
 
 `deploy.sh` が行うこと:
@@ -180,9 +180,9 @@ export RECAPTCHA_API_KEY=<取得した API キー>   # 必須（リポジトリ�
 
 | 変数 | 既定値 | 用途 |
 | --- | --- | --- |
-| `RECAPTCHA_SITE_KEY` | デモ用キー | サイトキー（公開情報） |
-| `RECAPTCHA_PROJECT_ID` | デモ用プロジェクト | GCP プロジェクト ID |
-| `RECAPTCHA_API_KEY` | **（必須・既定値なし）** | Assessments API 用 API キー |
+| `RECAPTCHA_SITE_KEY` | **（必須）** | reCAPTCHA キー ID（6L...）。公開情報 |
+| `RECAPTCHA_PROJECT_ID` | **（必須）** | GCP プロジェクト ID |
+| `RECAPTCHA_API_KEY` | **（必須）** | Assessments API 用 API キー（シークレット） |
 | `RECAPTCHA_ACTION` | `LOGIN` | `data-action` と照合する action 名 |
 | `BASIC_USER` / `BASIC_PASS` | `admin` / `admin` | Basic 認証 |
 | `LOGIN_USER` / `LOGIN_PASS` | `admin` / `admin` | ログインフォーム |
@@ -325,7 +325,7 @@ payload = {"event": {"token": token, "siteKey": SITE_KEY, "expectedAction": ACTI
 | 項目 | 内容 |
 | --- | --- |
 | 実施日 | 2026-11-28 |
-| 対象 | 本サンプルの公開 URL（us-east-1） |
+| 対象 | 検証用にデプロイした環境（us-east-1、**検証後に削除済み**） |
 | 環境 | Windows / VS Code 1.148.0 / 統合ブラウザ（Chromium 150） |
 | 操作 | **GitHub Copilot Chat（VS Code）の `deepseek-v4.1-flash-1017`** による自動操作 + HTTP 直叩き |
 | reCAPTCHA 設定 | チャレンジ難易度 **Hard（セキュリティ優先）** |
@@ -465,8 +465,8 @@ gcloud services api-keys delete projects/<PROJECT_NUMBER>/locations/global/keys/
 - **API キー・シークレット類はコミットしない**。本リポジトリでは `RECAPTCHA_API_KEY` を
   環境変数から受け取る形にしており、既定値を持ちません。
 - もし誤ってコミットした場合は、**キーを無効化・再発行**してください（履歴からの削除だけでは不十分）。
-- デモ URL は公開されています。Basic 認証は `admin` / `admin` のダミーなので、
-  機密情報を置かない・使い終わったら `destroy.sh` で削除する、を徹底してください。
+- 検証が終わったら **リソースを削除**してください（`./destroy.sh` と、GCP のキー・API キーの削除）。
+  Basic 認証が `admin` / `admin` のダミーである以上、公開したままにしないのが基本です。
 - `SESSION_SECRET` の既定値はデモ用です。本番では必ず変更してください。
 
 ### 6.4 参考リンク

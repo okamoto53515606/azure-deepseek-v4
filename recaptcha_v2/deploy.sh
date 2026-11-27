@@ -12,8 +12,8 @@ FUNCTION_NAME="${FUNCTION_NAME:-recaptcha-v2-demo}"
 ROLE_NAME="${ROLE_NAME:-recaptcha-v2-demo-role}"
 RUNTIME="python3.13"
 
-RECAPTCHA_SITE_KEY="${RECAPTCHA_SITE_KEY:-6LfrKzUuAAAAAFfu9A2S2wuT0Z1LEhVJ4aEHDKeP}"
-RECAPTCHA_PROJECT_ID="${RECAPTCHA_PROJECT_ID:-okamo1-153103}"
+RECAPTCHA_SITE_KEY="${RECAPTCHA_SITE_KEY:-}"
+RECAPTCHA_PROJECT_ID="${RECAPTCHA_PROJECT_ID:-}"
 # Assessments API 用の API キー。シークレットなのでリポジトリに既定値を置かない。
 RECAPTCHA_API_KEY="${RECAPTCHA_API_KEY:-}"
 RECAPTCHA_ACTION="${RECAPTCHA_ACTION:-LOGIN}"
@@ -34,12 +34,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
-if [ -z "$RECAPTCHA_API_KEY" ]; then
+if [ -z "$RECAPTCHA_SITE_KEY" ] || [ -z "$RECAPTCHA_PROJECT_ID" ] || [ -z "$RECAPTCHA_API_KEY" ]; then
   cat >&2 <<'EOS'
-RECAPTCHA_API_KEY が未設定です。
-GCP で Assessments 用の API キーを作成してから、次のように指定してください。
+reCAPTCHA の設定が不足しています。GCP で作成した値を環境変数で指定してください。
 
-  export RECAPTCHA_API_KEY=<API キー>
+  export RECAPTCHA_PROJECT_ID=<GCP プロジェクト ID>
+  export RECAPTCHA_SITE_KEY=<reCAPTCHA キー ID（6L...）>
+  export RECAPTCHA_API_KEY=<Assessments 用 API キー>
   ./deploy.sh
 
 EOS
