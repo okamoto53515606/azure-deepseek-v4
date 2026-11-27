@@ -14,8 +14,8 @@ RUNTIME="python3.13"
 
 RECAPTCHA_SITE_KEY="${RECAPTCHA_SITE_KEY:-6LfrKzUuAAAAAFfu9A2S2wuT0Z1LEhVJ4aEHDKeP}"
 RECAPTCHA_PROJECT_ID="${RECAPTCHA_PROJECT_ID:-okamo1-153103}"
-# デモ専用の API キー（reCAPTCHA Enterprise API のみに制限済み）
-RECAPTCHA_API_KEY="${RECAPTCHA_API_KEY:-AIzaSyBakMyff3TeFAPDMKhDvRGvRcBbTB7pfEQ}"
+# Assessments API 用の API キー。シークレットなのでリポジトリに既定値を置かない。
+RECAPTCHA_API_KEY="${RECAPTCHA_API_KEY:-}"
 RECAPTCHA_ACTION="${RECAPTCHA_ACTION:-LOGIN}"
 
 BASIC_USER="${BASIC_USER:-admin}"
@@ -33,6 +33,18 @@ RATE_LIMIT_WINDOW="${RATE_LIMIT_WINDOW:-300}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$BUILD_DIR"' EXIT
+
+if [ -z "$RECAPTCHA_API_KEY" ]; then
+  cat >&2 <<'EOS'
+RECAPTCHA_API_KEY が未設定です。
+GCP で Assessments 用の API キーを作成してから、次のように指定してください。
+
+  export RECAPTCHA_API_KEY=<API キー>
+  ./deploy.sh
+
+EOS
+  exit 1
+fi
 
 echo "== 1/6 パッケージ作成 =="
 cp "$SCRIPT_DIR/app.py" "$BUILD_DIR/app.py"
